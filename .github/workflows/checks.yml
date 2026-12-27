@@ -1,0 +1,84 @@
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUNDLE_FROZEN: true
+      BUNDLE_WITHOUT: 'development:test'
+      RAILS_ENV: production
+      NODE_ENV: production
+      SECRET_KEY_BASE_DUMMY: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ruby
+      - uses: ./.github/actions/setup-javascript
+      - name: Build the assets
+        run: bundle exec rails assets:precompile
+
+  migrations:
+    name: Migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        options: --health-cmd pg_isready --health-interval 1s --health-timeout 3s --health-retries 50
+        ports: ['5432:5432']
+      redis:
+        image: redis:7-alpine
+        options: --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 50
+        ports: ['6379:6379']
+    env:
+      BUNDLE_FROZEN: true
+      BUNDLE_WITHOUT: 'development:production'
+      RAILS_ENV: test
+      DB_HOST: localhost
+      DB_USER: postgres
+      DB_PASS: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # The pull request's merge commit and the main commit it starts from.
+      - uses: ./.github/actions/setup-ruby
+      - name: Create a database like the one main has
+        run: |
+          rm -rf db
+          git checkout --quiet HEAD^1 -- db
+          bin/rails db:create db:schema:load
+          rm -rf db
+          git checkout --quiet HEAD -- db
+      - name: Run the new migrations
+        run: bin/rails db:migrate
+
+  automation:
+    name: Automation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint our scripts and workflows
+        run: |
+          shellcheck -S warning .github/scripts/*.sh
+          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.9 -color

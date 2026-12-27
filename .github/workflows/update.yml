@@ -1,0 +1,78 @@
+name: Find Mastodon updates
+
+on:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to update to, such as v4.8.0. Leave empty for the newest in our series.
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main' && vars.AUTOMATION_APP_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: automation
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: token
+        with:
+          client-id: ${{ vars.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply the new release
+        id: prepare
+        run: .github/scripts/prepare-update.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Open or refresh the pull request
+        if: steps.prepare.outputs.update == 'true'
+        run: |
+          branch="update/mastodon-${SERIES#v}"
+          title="Update Mastodon to ${TARGET#v}"
+          number=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [[ -n $number && $(gh pr view "$number" --json title --jq .title) == "$title" ]]; then
+            echo "Pull request $number already has this update"
+            exit 0
+          fi
+
+          {
+            echo "Updates Mastodon from ${CURRENT#v} to ${TARGET#v}. [Release notes](https://github.com/mastodon/mastodon/releases/tag/$TARGET)"
+            echo
+            if [[ $NEW_SERIES == true ]]; then
+              echo "**This is a new release series.** Read every release note between these versions, and check the Ruby, Node, Redis and PostgreSQL requirements. Merging will not deploy it. Run **Deploy** by hand afterwards, with the new series box checked."
+            else
+              echo "Read the release notes for extra steps. **Merging this deploys it to production.**"
+            fi
+          } > "$RUNNER_TEMP/body.md"
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --quiet --create "$branch"
+          git commit --quiet --message "$title"
+          gh auth setup-git
+          git push --force origin "$branch"
+          if [[ -n $number ]]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT: ${{ steps.prepare.outputs.current }}
+          TARGET: ${{ steps.prepare.outputs.target }}
+          SERIES: ${{ steps.prepare.outputs.series }}
+          NEW_SERIES: ${{ steps.prepare.outputs.new_series }}

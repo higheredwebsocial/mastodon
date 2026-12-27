@@ -1,0 +1,52 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['.github/**']
+  workflow_dispatch:
+    inputs:
+      allow_new_series:
+        description: Allow a new release series (4.7 to 4.8). Read the release notes first.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  production:
+    # Set the DEPLOY_ENABLED variable to true once the server is live.
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 58 # The token below lasts an hour.
+    environment: automation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Find the server repo's name
+        id: repo
+        run: echo "name=${DEPLOY_REPO#*/}" >> "$GITHUB_OUTPUT"
+        env:
+          DEPLOY_REPO: ${{ vars.DEPLOY_REPO }}
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: token
+        with:
+          client-id: ${{ vars.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-actions: write
+      - name: Deploy to production
+        run: .github/scripts/deploy.sh
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          DEPLOY_REPO: ${{ vars.DEPLOY_REPO }}
+          COMMIT: ${{ github.sha }}
+          ALLOW_NEW_SERIES: ${{ inputs.allow_new_series || false }}
